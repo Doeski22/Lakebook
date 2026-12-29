@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lakebook</title>
+<meta name="description" content="Buttons for your lakes. Tap one to open its depth chart, mark spots and parking, and log catches.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Lakebook">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0b1a20">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<main id="home">
+  <header class="home-head">
+    <h1>Lakebook</h1>
+    <p>Pick a lake to open its depth chart.</p>
+  </header>
+  <ul id="lakeList" class="homelist"></ul>
+  <footer class="home-foot">
+    <button id="btnBackup" class="btn sm">Backup</button>
+    <p>Historical DNR lake surveys from the 1950s to 1970s. Not for navigation. Depth readings are estimates, so trust your sonar.</p>
+  </footer>
+</main>
+
+<div id="lakeview" hidden>
+<div id="map" aria-label="Lake depth chart"></div>
+
+<div id="cross" hidden aria-hidden="true">
+  <svg viewBox="0 0 56 56" width="56" height="56">
+    <g fill="none" stroke-linecap="round">
+      <g stroke="#0b1a20" stroke-width="6"><circle cx="28" cy="28" r="12"/><path d="M28 4v12M28 40v12M4 28h12M40 28h12"/></g>
+      <g stroke="#c9e83d" stroke-width="3"><circle cx="28" cy="28" r="12"/><path d="M28 4v12M28 40v12M4 28h12M40 28h12"/></g>
+    </g>
+  </svg>
+</div>
+
+<div class="topleft">
+  <button id="backBtn" class="pill" aria-label="Back to all lakes">&#8249; Lakes</button>
+  <div id="lakeTitle" class="pill dim"></div>
+  <div id="sheetTabs" class="chips" hidden></div>
+  <div id="depthPill" class="pill dim" hidden role="status"></div>
+</div>
+
+<aside id="hint" class="hint" hidden>
+  <p id="hintText"></p>
+  <div class="hintrow"><button id="hintGo" class="btn sm primary" hidden></button><button id="hintOk" class="btn sm">Got it</button></div>
+</aside>
+
+<div class="fabs">
+  <button id="btnLocate" class="fab" aria-label="Show my location">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22"/></svg>
+  </button>
+  <button id="btnCar" class="fab" aria-label="Distance back to my car">
+    <svg viewBox="0 0 24 24"><path d="M4 16v-4l2-5h12l2 5v4"/><path d="M3 16h18v2.5H3z"/><circle cx="7.5" cy="14" r=".6" fill="currentColor"/><circle cx="16.5" cy="14" r=".6" fill="currentColor"/></svg>
+  </button>
+</div>
+
+<nav id="tabbar" aria-label="Main">
+  <button class="tab" data-open="list">Spots <span id="count" class="count"></span></button>
+  <button class="tab add" id="btnAdd">+ Add spot</button>
+  <button class="tab" id="btnGps">GPS</button>
+</nav>
+
+<div id="pickbar" class="bar" hidden>
+  <p id="pickText">Move the map so the target sits on the spot.</p>
+  <div class="barrow">
+    <button id="pickCancel" class="btn">Cancel</button>
+    <button id="pickOk" class="btn primary">Place spot</button>
+  </div>
+</div>
+
+</div>
+
+<section id="sheet" hidden aria-labelledby="sheetTitle">
+  <header class="sheet-head">
+    <h2 id="sheetTitle"></h2>
+    <button id="sheetClose" class="btn sm" aria-label="Close">Close</button>
+  </header>
+  <div id="sheetBody"></div>
+</section>
+
+<div id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="vendor/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
