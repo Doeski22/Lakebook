@@ -69,6 +69,12 @@
   <button class="tab" id="btnGps">GPS</button>
 </nav>
 
+<div id="addbar" class="bar" hidden>
+  <p>Drag and zoom the map until the lake fills the screen, then name it.</p>
+  <input id="addName" type="text" maxlength="60" placeholder="Lake name" autocomplete="off" aria-label="Lake name">
+  <div class="barrow"><button id="addSave" class="btn primary">Save lake</button></div>
+</div>
+
 <div id="pickbar" class="bar" hidden>
   <p id="pickText">Move the map so the target sits on the spot.</p>
   <div class="barrow">

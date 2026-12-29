@@ -263,3 +263,9 @@ input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); }
 #sheetTabs { display: flex; }
 .hint { top: auto; bottom: calc(var(--sab) + 76px); left: max(12px, var(--sal)); right: max(12px, var(--sar)); }
 #toast { top: auto; bottom: calc(var(--sab) + 76px); }
+.homebtn.add { border-style: dashed; background: transparent; }
+.homebtn.add b { color: var(--accent); }
+#addbar input { width: 100%; margin: 0 0 10px; }
+#lakeview.adding .fabs #btnCar { display: none; }
+#lakeview.adding #lakeTitle { display: inline-flex; }
+#lakeview.adding ~ #toast { bottom: calc(var(--sab) + 210px); }

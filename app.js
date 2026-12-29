@@ -6,7 +6,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
-const KEYS = { spots: 'lakebook.spots.v1', cal: 'lakebook.cal.v1', backup: 'lakebook.backup.v1', hints: 'lakebook.hints.v1' };
+const KEYS = { spots: 'lakebook.spots.v1', cal: 'lakebook.cal.v1', backup: 'lakebook.backup.v1', hints: 'lakebook.hints.v1', custom: 'lakebook.custom.v1' };
 
 let toastTimer;
 function toast(msg, ms = 2800) {
@@ -104,7 +104,11 @@ const toPx = (tf, sh, lat, lng) => { const P = MERC.project(L.latLng(lat, lng));
 let lakes = [];
 let cal = store.get(KEYS.cal, {});
 if (!cal || typeof cal !== 'object') cal = {};
-const lakeById = id => lakes.find(l => l.id === id) || null;
+let custom = store.get(KEYS.custom, []);
+custom = (Array.isArray(custom) ? custom : []).filter(c => c && c.id && isFinite(c.center && c.center[0]) && isFinite(c.center[1])).map(c => ({ id: String(c.id).slice(0, 40), name: String(c.name || 'My lake').slice(0, 60), custom: true, center: [Number(c.center[0]), Number(c.center[1])], zoom: Number(c.zoom) || 15, sheets: [] }));
+const saveCustom = () => store.set(KEYS.custom, custom);
+const lakeById = id => lakes.find(l => l.id === id) || custom.find(l => l.id === id) || null;
+const isSat = () => { const l = curLake(); return !!(l && l.custom); };
 const calKey = (lake, sh) => lake.id + '/' + sh.id;
 const calOf = (lake, sh) => { const c = cal[calKey(lake, sh)]; return c && c.tf && Array.isArray(c.pts) && c.pts.length ? c : null; };
 function defaultTf(lake, sh) {
@@ -153,11 +157,14 @@ function depthAtPx(lake, sh, u, v) {
 
 /* ---------- home screen ---------- */
 function paintHome() {
-  $('#lakeList').innerHTML = lakes.map(l => `<li><button class="homebtn" data-id="${esc(l.id)}">
+  const built = lakes.map(l => `<li><button class="homebtn" data-id="${esc(l.id)}">
     <b>${esc(l.name)}</b>
     <small>${esc(l.county)} County${l.acres ? ' · ' + Math.round(l.acres).toLocaleString() + ' acres' : ''} · max ${l.maxDepth} ft</small></button></li>`).join('');
+  const mine = custom.map(l => `<li><button class="homebtn" data-id="${esc(l.id)}"><b>${esc(l.name)}</b><small>Satellite map · added by you</small></button></li>`).join('');
+  $('#lakeList').innerHTML = built + mine + '<li><button class="homebtn add" id="btnAddLake"><b>+ Add a lake</b><small>Any lake or pond, on a satellite map</small></button></li>';
 }
 $('#lakeList').addEventListener('click', e => {
+  if (e.target.closest('#btnAddLake')) return startAddLake();
   const b = e.target.closest('[data-id]'); if (b) openLake(b.dataset.id);
 });
 
@@ -169,22 +176,41 @@ const curSheet = () => { const l = curLake(); return l && l.sheets[sheetNo]; };
 const curTf = () => { const l = curLake(), sh = curSheet(); const c = l && sh && calOf(l, sh); return c ? c.tf : null; };
 const latlng = (u, v) => L.latLng(-v, u);
 
-function ensureMap() {
-  if (map) return;
-  map = L.map('map', { crs: L.CRS.Simple, zoomControl: false, attributionControl: false, zoomSnap: 0, zoomDelta: 0.5, wheelPxPerZoomLevel: 90, inertia: true, bounceAtZoomLimits: false });
+let mapKind = null, adding = false;
+function ensureMap(kind) {
+  if (map && mapKind === kind) return;
+  if (map) { map.remove(); map = null; imgLayer = null; dotLayer = null; carLine = null; popup = null; markers.clear(); }
+  mapKind = kind;
+  if (kind === 'sat') {
+    map = L.map('map', { zoomControl: false, maxZoom: 20 });
+    map.attributionControl.setPrefix(false);
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 19, maxZoom: 20, attribution: 'Imagery © Esri, Maxar, Earthstar Geographics' }).addTo(map);
+  } else {
+    map = L.map('map', { crs: L.CRS.Simple, zoomControl: false, attributionControl: false, zoomSnap: 0, zoomDelta: 0.5, wheelPxPerZoomLevel: 90, inertia: true, bounceAtZoomLimits: false });
+  }
   spotLayer = L.layerGroup().addTo(map);
   map.on('zoomend', () => { for (const s of spots) refreshMarker(s); });
   map.on('click', onMapClick);
-  map.on('contextmenu', e => { if (!pick) addSpotAtPx(e.latlng.lng, -e.latlng.lat); });
+  map.on('contextmenu', e => { if (pick || adding) return; if (kind === 'sat') addSpotAtLL(e.latlng); else addSpotAtPx(e.latlng.lng, -e.latlng.lat); });
 }
 function openLake(id) {
   const lake = lakeById(id); if (!lake) return;
   cur = id; sheetNo = 0;
+  adding = false; $('#lakeview').classList.remove('adding'); $('#addbar').hidden = true; $('#tabbar').hidden = false;
   $('#home').hidden = true; $('#lakeview').hidden = false;
-  ensureMap(); map.invalidateSize();
+  ensureMap(lake.custom ? 'sat' : 'chart'); map.invalidateSize();
   $('#lakeTitle').textContent = lake.name;
-  loadSheet();
+  $('#btnGps').textContent = lake.custom ? 'Lake' : 'GPS';
   const h = store.get(KEYS.hints, {});
+  if (lake.custom) {
+    endPick(); closeSheet(); clearCarLine();
+    fitZoom = 14; $('#sheetTabs').hidden = true; $('#depthPill').hidden = true;
+    map.setView(L.latLng(lake.center[0], lake.center[1]), lake.zoom, { animate: false });
+    paintMarkers(); drawDot();
+    if (!h.satNote) showHint('This is a satellite lake. Open it while you have signal and look around, and the map you view is saved for offline use.', () => { h.satNote = true; store.set(KEYS.hints, h); });
+    return;
+  }
+  loadSheet();
   if (!h['cal:' + id] && !calOf(lake, curSheet())) {
     showHint(`Tap anywhere on the chart for its depth. To see yourself, your spots and your car on this chart, set up GPS once while you are at ${lake.name} (GPS tab).`, () => { h['cal:' + id] = true; store.set(KEYS.hints, h); });
   }
@@ -214,7 +240,8 @@ $('#sheetTabs').addEventListener('click', e => {
 });
 $('#backBtn').addEventListener('click', () => {
   endPick(); closeSheet(); clearCarLine(); $('#hint').hidden = true;
-  $('#lakeview').hidden = true; $('#home').hidden = false; cur = null;
+  adding = false; $('#lakeview').classList.remove('adding'); $('#addbar').hidden = true;
+  $('#lakeview').hidden = true; $('#home').hidden = false; cur = null; paintHome();
 });
 
 function onMapClick(e) {
@@ -241,6 +268,10 @@ function spotPx(s) {
   if (s.px != null && s.sheet === sh.id) return { u: s.px, v: s.py };
   return null;
 }
+function spotLL(s) {
+  if (isSat()) return s.lakeId === cur && s.lat != null ? L.latLng(s.lat, s.lng) : null;
+  const p = spotPx(s); return p ? latlng(p.u, p.v) : null;
+}
 function iconFor(s) {
   const t = TYPES[s.type] || TYPES.other;
   const label = map && map.getZoom() >= fitZoom + 1 ? `<span class="pin-label">${esc(s.name)}${s.depth != null ? ' · ' + esc(s.depth) + ' ft' : ''}</span>` : '';
@@ -251,9 +282,9 @@ function paintMarkers() {
   spotLayer.clearLayers(); markers.clear();
   let n = 0;
   for (const s of spots) {
-    const p = spotPx(s); if (!p) continue;
+    const ll = spotLL(s); if (!ll) continue;
     n++;
-    const m = L.marker(latlng(p.u, p.v), { icon: iconFor(s), keyboard: false, title: s.name });
+    const m = L.marker(ll, { icon: iconFor(s), keyboard: false, title: s.name });
     m.on('click', e => { L.DomEvent.stopPropagation(e); openSpot(s.id); });
     m.addTo(spotLayer); markers.set(s.id, m);
   }
@@ -261,7 +292,7 @@ function paintMarkers() {
 }
 function refreshMarker(s) {
   const m = markers.get(s.id); if (!m) return;
-  const p = spotPx(s); if (p) m.setLatLng(latlng(p.u, p.v));
+  const ll = spotLL(s); if (ll) m.setLatLng(ll);
   m.setIcon(iconFor(s)); m.options.title = s.name;
 }
 const lakeSpots = () => { const l = curLake(); return l ? spots.filter(s => s.lakeId === l.id) : []; };
@@ -298,6 +329,11 @@ function getFix() {
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
   });
 }
+function myLL() {
+  if (!fix) return null;
+  if (isSat()) return L.latLng(fix.lat, fix.lng);
+  const p = myPx(); return p ? latlng(p.u, p.v) : null;
+}
 function myPx() {
   const sh = curSheet(), tf = curTf();
   if (!fix || !sh || !tf) return null;
@@ -305,6 +341,15 @@ function myPx() {
 }
 function drawDot() {
   if (!map) return;
+  if (isSat()) {
+    if (!fix) return;
+    const ll = L.latLng(fix.lat, fix.lng);
+    if (!dotLayer) dotLayer = {
+      ring: L.circle(ll, { radius: fix.acc, color: '#4da3ff', weight: 1, fillColor: '#4da3ff', fillOpacity: 0.12, interactive: false }).addTo(map),
+      dot: L.circleMarker(ll, { radius: 8, color: '#ffffff', weight: 3, fillColor: '#2f7cff', fillOpacity: 1, interactive: false }).addTo(map)
+    }; else { dotLayer.ring.setLatLng(ll).setRadius(fix.acc); dotLayer.dot.setLatLng(ll); }
+    return;
+  }
   const p = myPx(), sh = curSheet();
   if (!p || p.u < -0.3 * sh.w || p.u > 1.3 * sh.w || p.v < -0.3 * sh.h || p.v > 1.3 * sh.h) {
     if (dotLayer) { map.removeLayer(dotLayer.dot); map.removeLayer(dotLayer.ring); dotLayer = null; }
@@ -327,12 +372,18 @@ function updateDepthPill() {
   pill.textContent = `Chart depth here: about ${d.text}`; pill.hidden = false;
 }
 function centerOnFix() {
+  if (isSat()) { if (fix) map.setView([fix.lat, fix.lng], Math.max(map.getZoom(), 17)); return; }
   const p = myPx(), sh = curSheet();
   if (!p || p.u < 0 || p.u > sh.w || p.v < 0 || p.v > sh.h) { toast('You are not on this chart.'); return; }
   map.setView(latlng(p.u, p.v), Math.max(map.getZoom(), fitZoom + 1.5));
 }
-$('#btnLocate').addEventListener('click', () => {
-  if (!curTf()) { toast('Set up GPS for this chart first. Tap the GPS tab.', 4000); return; }
+$('#btnLocate').addEventListener('click', async () => {
+  if (adding) {
+    if (!startWatch()) return;
+    try { const f = await getFix(); fix = f; map.setView([f.lat, f.lng], 16); } catch (e) { toast(geoMsg(e), 4500); }
+    return;
+  }
+  if (!isSat() && !curTf()) { toast('Set up GPS for this chart first. Tap the GPS tab.', 4000); return; }
   if (!startWatch()) return;
   if (fix) centerOnFix(); else { wantCenter = true; toast('Finding you…'); }
 });
@@ -344,13 +395,14 @@ function nearestParking() {
   return list.map(s => ({ s, d: dist(fix, s) })).sort((a, b) => a.d - b.d)[0];
 }
 function drawCarLine() {
-  const n = nearestParking(), a = myPx(); if (!n || !a) { clearCarLine(); return; }
-  const p = spotPx(n.s); if (!p) { clearCarLine(); return; }
-  const pts = [latlng(a.u, a.v), latlng(p.u, p.v)];
+  const n = nearestParking(), a = myLL(); if (!n || !a) { clearCarLine(); return; }
+  const p = spotLL(n.s); if (!p) { clearCarLine(); return; }
+  const pts = [a, p];
   if (!carLine) carLine = L.polyline(pts, { color: '#9aa7ff', weight: 3, dashArray: '6 8', interactive: false }).addTo(map); else carLine.setLatLngs(pts);
 }
 function clearCarLine() { if (carLine && map) map.removeLayer(carLine); carLine = null; }
 $('#btnCar').addEventListener('click', async () => {
+  if (adding) return;
   if (!parkingSpots().length) { toast('No parking pin yet. Tap + Add spot, then Mark my car here.', 4200); return; }
   if (!startWatch()) return;
   if (!fix) { try { fix = await getFix(); } catch (e) { toast(geoMsg(e), 4500); return; } }
@@ -362,6 +414,7 @@ $('#btnCar').addEventListener('click', async () => {
 /* ---------- GPS setup (calibration) ---------- */
 $('#btnGps').addEventListener('click', openGps);
 function openGps() {
+  if (isSat()) return openLakeMenu();
   const lake = curLake(), sh = curSheet();
   const c = calOf(lake, sh), n = c ? c.pts.length : 0;
   const status = !c ? '<span class="badge warn">Not set up</span>'
@@ -380,6 +433,16 @@ function openGps() {
     ${lake.sheets.length > 1 ? '<p class="note">This is sheet ' + (sheetNo + 1) + '. Each sheet is set up on its own.</p>' : ''}`;
   showSheet('GPS setup', 'gps');
 }
+function openLakeMenu() {
+  const lake = curLake();
+  sheetBody.innerHTML = `
+    <div class="field"><label for="f-lname">Lake name</label><input id="f-lname" type="text" maxlength="60" value="${esc(lake.name)}" autocomplete="off"></div>
+    <p class="tip">This lake uses a satellite map, so your GPS dot, spots and parking work with no setup.</p>
+    <div class="btnrow"><button class="btn sm" data-act="lake-here">Make this view the lake's start view</button></div>
+    <div class="btnrow"><button class="btn sm danger" data-act="lake-del">Delete this lake</button></div>
+    <p class="note">Deleting a lake also deletes the spots you saved on it.</p>`;
+  showSheet('Lake', 'lakemenu');
+}
 async function calAdd() {
   if (!startWatch()) return;
   toast('Getting a GPS fix…');
@@ -396,15 +459,20 @@ function startPick(mode, id, f) {
   $('#cross').hidden = false; $('#tabbar').hidden = true; $('#pickbar').hidden = false; $('#hint').hidden = true;
   $('#pickText').textContent = mode === 'cal'
     ? `Slide the chart until the crosshair is on the exact spot where you are standing.${f.acc > 25 ? ` GPS is only good to about ${Math.round(f.acc * 3.28)} ft right now, so wait a moment if you can.` : ''}`
-    : mode === 'move' ? 'Slide the chart so the crosshair is on the new position.' : 'Slide the chart so the crosshair is on the spot.';
+    : mode === 'move' ? 'Slide the map so the crosshair is on the new position.' : 'Slide the map so the crosshair is on the spot.';
   $('#pickOk').textContent = mode === 'cal' ? 'Set' : mode === 'move' ? 'Move pin here' : 'Place spot';
-  if (mode === 'move') { const s = spots.find(x => x.id === id), p = s && spotPx(s); if (p) map.setView(latlng(p.u, p.v), Math.max(map.getZoom(), fitZoom + 1.5), { animate: false }); }
+  if (mode === 'move') { const s = spots.find(x => x.id === id), ll = s && spotLL(s); if (ll) map.setView(ll, Math.max(map.getZoom(), fitZoom + 1.5), { animate: false }); }
 }
 function endPick() { pick = null; $('#cross').hidden = true; $('#pickbar').hidden = true; $('#tabbar').hidden = false; }
 $('#pickCancel').addEventListener('click', () => { const id = pick && pick.mode === 'move' ? pick.id : null; endPick(); if (id) openSpot(id); });
 $('#pickOk').addEventListener('click', () => {
   const c = map.getCenter(), u = c.lng, v = -c.lat, p = pick;
   endPick(); if (!p) return;
+  if (isSat()) {
+    if (p.mode === 'move') { const s = spots.find(x => x.id === p.id); if (!s) return; s.lat = c.lat; s.lng = c.lng; s.updated = Date.now(); saveSpots(); paintMarkers(); openSpot(s.id); }
+    else addSpotAtLL(c);
+    return;
+  }
   const lake = curLake(), sh = curSheet();
   if (p.mode === 'cal') {
     const k = calKey(lake, sh), old = cal[k], P = MERC.project(L.latLng(p.fix.lat, p.fix.lng));
@@ -439,13 +507,20 @@ function showHint(text, onOk) {
 
 /* ---------- add spot ---------- */
 function openAdd() {
-  const calibrated = !!curTf();
+  const calibrated = isSat() || !!curTf();
   sheetBody.innerHTML = `
     <button class="btn big" data-act="add-gps"><b>Mark where I am</b><small>${calibrated ? 'Uses GPS. Best when you are on the water.' : 'Needs GPS set up for this chart first (GPS tab).'}</small></button>
     <button class="btn big" data-act="add-car"><b>Mark my car here</b><small>${calibrated ? 'Drops a parking pin at your location.' : 'Needs GPS set up for this chart first (GPS tab).'}</small></button>
-    <button class="btn big" data-act="add-pick"><b>Place on the chart</b><small>Slide the chart under the crosshair, then place the pin.</small></button>
+    <button class="btn big" data-act="add-pick"><b>${isSat() ? 'Place on the map' : 'Place on the chart'}</b><small>Slide the ${isSat() ? 'map' : 'chart'} under the crosshair, then place the pin.</small></button>
     <p class="tip">You can also press and hold anywhere on the chart to drop a pin.</p>`;
   showSheet('Add a spot', 'add');
+}
+function addSpotAtLL(ll, extra = {}) {
+  const lake = curLake();
+  const s = cleanSpot({ id: uid(), name: 'Spot ' + (lakeSpots().length + 1), type: 'structure', lat: ll.lat, lng: ll.lng, lakeId: lake.id, ...extra });
+  spots.push(s); saveSpots(); askPersist(); paintMarkers();
+  openSpot(s.id, { focusName: true });
+  return s;
 }
 function addSpotAtPx(u, v, extra = {}) {
   const lake = curLake(), sh = curSheet();
@@ -456,6 +531,16 @@ function addSpotAtPx(u, v, extra = {}) {
   return s;
 }
 async function addHere(type) {
+  if (isSat()) {
+    toast('Getting a GPS fix…');
+    try {
+      const f = await getFix(); startWatch(); fix = f;
+      addSpotAtLL(L.latLng(f.lat, f.lng), type === 'parking' ? { type: 'parking', name: 'Car' } : {});
+      drawDot();
+      toast(f.acc > 30 ? `Pin dropped. GPS is accurate to about ${Math.round(f.acc * 3.28)} ft.` : 'Pin dropped at your location.');
+    } catch (e) { toast(geoMsg(e), 4500); }
+    return;
+  }
   const tf = curTf();
   if (!tf) { toast('Set up GPS for this chart first. Tap the GPS tab.', 4200); return; }
   toast('Getting a GPS fix…');
@@ -522,8 +607,8 @@ function openSpot(id, opts = {}) {
     <ul class="catches" id="catches">${catchesHTML(s)}</ul>`;
   showSheet(s.name, 'spot'); sheet.dataset.id = s.id;
   if (s.species[0]) $('#c-sp').value = s.species[0];
-  const p = spotPx(s);
-  if (p) { const size = map.getSize(), c = map.latLngToContainerPoint(latlng(p.u, p.v)); map.panBy([c.x - size.x / 2, c.y - size.y * 0.16], { animate: false }); }
+  const sll = spotLL(s);
+  if (sll) { const size = map.getSize(), c = map.latLngToContainerPoint(sll); map.panBy([c.x - size.x / 2, c.y - size.y * 0.16], { animate: false }); }
   if (opts.focusName) { const f = $('#f-name'); f.focus(); f.select(); }
 }
 function catchesHTML(s) {
@@ -540,6 +625,29 @@ function arm(btn, label, action) {
   const orig = btn.textContent; btn.classList.add('armed'); btn.textContent = label;
   armTimer = setTimeout(() => { btn.classList.remove('armed'); btn.textContent = orig; }, 3500);
 }
+
+/* ---------- add a lake (satellite) ---------- */
+async function startAddLake() {
+  cur = null; adding = true; sheetNo = 0;
+  $('#home').hidden = true; $('#lakeview').hidden = false; $('#lakeview').classList.add('adding');
+  ensureMap('sat'); map.invalidateSize(); fitZoom = 14;
+  spotLayer.clearLayers(); if (dotLayer) { map.removeLayer(dotLayer.dot); map.removeLayer(dotLayer.ring); dotLayer = null; }
+  $('#lakeTitle').textContent = 'Add a lake'; $('#sheetTabs').hidden = true; $('#depthPill').hidden = true; $('#hint').hidden = true;
+  $('#tabbar').hidden = true; $('#addbar').hidden = false; $('#addName').value = '';
+  map.setView(fix ? [fix.lat, fix.lng] : [43.1, -88.4], fix ? 16 : 10, { animate: false });
+  if (!fix) {
+    toast('Finding you… or drag the map to your lake.', 3500);
+    try { if (startWatch()) { const f = await getFix(); fix = f; if (adding) map.setView([f.lat, f.lng], 16, { animate: false }); } } catch (e) { /* user can drag the map */ }
+  }
+}
+$('#addSave').addEventListener('click', () => {
+  const name = $('#addName').value.trim();
+  if (!name) { toast('Type a name for the lake first.'); $('#addName').focus(); return; }
+  const c = map.getCenter();
+  const l = { id: 'c-' + uid(), name: name.slice(0, 60), custom: true, center: [c.lat, c.lng], zoom: Math.max(13, Math.round(map.getZoom())), sheets: [] };
+  custom.push(l); saveCustom(); adding = false;
+  openLake(l.id); toast(name + ' added.');
+});
 
 /* ---------- backup ---------- */
 function backupHTML() {
@@ -560,8 +668,8 @@ async function deliver(file) {
   store.set(KEYS.backup, Date.now());
 }
 function exportJSON() {
-  if (!spots.length && !Object.keys(cal).length) return toast('Nothing to export yet.');
-  deliver(new File([JSON.stringify({ app: 'lakebook', version: 3, exported: new Date().toISOString(), spots, cal }, null, 2)], `lakebook-${stamp()}.json`, { type: 'application/json' }));
+  if (!spots.length && !Object.keys(cal).length && !custom.length) return toast('Nothing to export yet.');
+  deliver(new File([JSON.stringify({ app: 'lakebook', version: 3, exported: new Date().toISOString(), spots, cal, custom }, null, 2)], `lakebook-${stamp()}.json`, { type: 'application/json' }));
 }
 function exportGPX() {
   const list = spots.filter(s => s.lat != null);
@@ -598,6 +706,14 @@ async function importFile(file) {
       }
       store.set(KEYS.cal, cal);
     }
+    if (data && Array.isArray(data.custom)) {
+      for (const c of data.custom) {
+        if (c && c.id && Array.isArray(c.center) && isFinite(c.center[0]) && isFinite(c.center[1]) && !custom.some(x => x.id === c.id)) {
+          custom.push({ id: String(c.id).slice(0, 40), name: String(c.name || 'My lake').slice(0, 60), custom: true, center: [Number(c.center[0]), Number(c.center[1])], zoom: Number(c.zoom) || 15, sheets: [] });
+        }
+      }
+      saveCustom(); paintHome();
+    }
     saveSpots(); paintMarkers();
     toast(`Imported ${added} new and ${updated} updated spots${charts ? ', ' + charts + ' GPS setups' : ''}.`, 4000);
   } catch (e) { toast(e instanceof SyntaxError ? 'That file is not a Lakebook backup.' : (e.message || 'Could not read that file.'), 4500); }
@@ -622,13 +738,18 @@ sheetBody.addEventListener('click', e => {
     case 'add-car': closeSheet(); addHere('parking'); break;
     case 'add-pick': startPick('new'); break;
     case 'cal-add': calAdd(); break;
+    case 'lake-here': { const l = curLake(), c = map.getCenter(); l.center = [c.lat, c.lng]; l.zoom = Math.round(map.getZoom()); saveCustom(); toast('Start view saved.'); } break;
+    case 'lake-del': arm(t, 'Tap again to delete lake', () => {
+      const l = curLake(); spots = spots.filter(x => x.lakeId !== l.id); saveSpots();
+      custom = custom.filter(x => x.id !== l.id); saveCustom(); closeSheet(); $('#backBtn').click(); toast('Lake deleted.');
+    }); break;
     case 'cal-reset': arm(t, 'Tap again to reset', () => {
       delete cal[calKey(curLake(), curSheet())]; store.set(KEYS.cal, cal);
       paintMarkers(); drawDot(); updateDepthPill(); clearCarLine(); openGps(); toast('GPS setup cleared for this chart.');
     }); break;
     case 'open-spot': {
-      const sp = spots.find(x => x.id === t.dataset.id), p = sp && spotPx(sp);
-      if (sp) { if (p) map.setView(latlng(p.u, p.v), Math.max(map.getZoom(), fitZoom + 1.5), { animate: false }); openSpot(sp.id); }
+      const sp = spots.find(x => x.id === t.dataset.id), ll = sp && spotLL(sp);
+      if (sp) { if (ll) map.setView(ll, Math.max(map.getZoom(), fitZoom + 1.5), { animate: false }); openSpot(sp.id); }
       break;
     }
     case 'move': if (s) startPick('move', s.id); break;
@@ -652,6 +773,7 @@ sheetBody.addEventListener('click', e => {
 });
 sheetBody.addEventListener('input', e => {
   const t = e.target, kind = sheet.dataset.kind;
+  if (kind === 'lakemenu' && t.id === 'f-lname') { const l = curLake(); if (l && l.custom) { l.name = t.value.slice(0, 60) || 'My lake'; $('#lakeTitle').textContent = l.name; saveCustom(); } return; }
   if (kind === 'list' && t.id === 'q') return paintRows();
   if (kind === 'spot') {
     const s = curSpot(); if (!s) return;

@@ -1,6 +1,6 @@
 // Lakebook service worker: keeps the app working with no signal and
 // remembers map tiles you have already looked at.
-const SHELL = 'lakebook-shell-v3';
+const SHELL = 'lakebook-shell-v4';
 const TILES = 'lakebook-tiles-v1';
 const TILE_CAP = 900;
 const TILE_HOSTS = ['server.arcgisonline.com', 'tile.openstreetmap.org', 'basemap.nationalmap.gov'];
