@@ -46,6 +46,7 @@ function cleanSpot(s) {
     lakeId: s.lakeId === undefined ? undefined : (s.lakeId ? String(s.lakeId).slice(0, 40) : null),
     sheet: s.sheet ? String(s.sheet).slice(0, 20) : null,
     px, py,
+    anchor: s.anchor === 'gps' || s.anchor === 'chart' ? s.anchor : null,
     depth: num(s.depth),
     species: Array.isArray(s.species) ? s.species.map(String).filter(x => SPECIES.includes(x)) : [],
     notes: String(s.notes || '').slice(0, 4000),
@@ -134,6 +135,23 @@ function solveTf(lake, sh, pts) {
   return tf;
 }
 
+// Spots placed by eye belong to the chart, so their coordinates follow the GPS setup.
+// Spots dropped from a GPS fix, and older spots that already have coordinates, keep them.
+function tieSpotsToGps(lake, sh) {
+  const c = calOf(lake, sh); if (!c) return 0;
+  let n = 0;
+  for (const s of spots) {
+    if (s.lakeId !== lake.id || s.sheet !== sh.id || s.px == null || s.py == null) continue;
+    if (s.lat != null && s.anchor !== 'chart') continue;
+    const ll = toLL(c.tf, sh, s.px, s.py);
+    if (s.anchor === 'chart' && s.lat === ll.lat && s.lng === ll.lng) continue;
+    s.lat = ll.lat; s.lng = ll.lng; s.anchor = 'chart'; n++;
+  }
+  if (n) saveSpots();
+  return n;
+}
+const tieAllSpots = () => { for (const l of lakes) for (const sh of l.sheets) tieSpotsToGps(l, sh); };
+
 /* depth grid: only lakes whose contours were traced and checked */
 const gridCache = new Map();
 function depthAtPx(lake, sh, u, v) {
@@ -195,7 +213,7 @@ function ensureMap(kind) {
 }
 function openLake(id) {
   const lake = lakeById(id); if (!lake) return;
-  cur = id; sheetNo = 0;
+  cur = id; sheetNo = 0; $('#hint').hidden = true;
   adding = false; $('#lakeview').classList.remove('adding'); $('#addbar').hidden = true; $('#tabbar').hidden = false;
   $('#home').hidden = true; $('#lakeview').hidden = false;
   ensureMap(lake.custom ? 'sat' : 'chart'); map.invalidateSize();
@@ -212,7 +230,7 @@ function openLake(id) {
   }
   loadSheet();
   if (!h['cal:' + id] && !calOf(lake, curSheet())) {
-    showHint(`Tap anywhere on the chart for its depth. To see yourself, your spots and your car on this chart, set up GPS once while you are at ${lake.name} (GPS tab).`, () => { h['cal:' + id] = true; store.set(KEYS.hints, h); });
+    showHint(`${lake.depth ? 'Tap anywhere on the chart for its depth.' : 'Read depths from the contour lines on this chart.'} To see yourself, your spots and your car on this chart, set up GPS once while you are at ${lake.name} (GPS tab).`, () => { h['cal:' + id] = true; store.set(KEYS.hints, h); });
   }
 }
 function loadSheet() {
@@ -478,7 +496,7 @@ $('#pickOk').addEventListener('click', () => {
     const k = calKey(lake, sh), old = cal[k], P = MERC.project(L.latLng(p.fix.lat, p.fix.lng));
     const pts = (old ? old.pts : []).concat([{ u, v, X: P.x, Y: P.y }]).slice(-6);
     cal[k] = { pts, tf: solveTf(lake, sh, pts) };
-    store.set(KEYS.cal, cal);
+    store.set(KEYS.cal, cal); tieSpotsToGps(lake, sh);
     paintMarkers(); drawDot(); updateDepthPill();
     toast(pts.length >= 2 ? 'Point saved. GPS is set up on this chart.' : 'Point saved. Add a second point farther away to fix the scale.', 4200);
   } else if (p.mode === 'move') {
@@ -488,7 +506,7 @@ $('#pickOk').addEventListener('click', () => {
 });
 function placeSpot(s, u, v) {
   const sh = curSheet(), tf = curTf();
-  s.sheet = sh.id; s.px = u; s.py = v;
+  s.sheet = sh.id; s.px = u; s.py = v; s.anchor = 'chart';
   if (tf) { const ll = toLL(tf, sh, u, v); s.lat = ll.lat; s.lng = ll.lng; } else { s.lat = null; s.lng = null; }
 }
 
@@ -526,6 +544,7 @@ function addSpotAtPx(u, v, extra = {}) {
   const lake = curLake(), sh = curSheet();
   const s = cleanSpot({ id: uid(), name: 'Spot ' + (lakeSpots().length + 1), type: 'structure', px: u, py: v, lat: null, lng: null, lakeId: lake.id, sheet: sh.id, ...extra });
   placeSpot(s, u, v);
+  if (extra.anchor) s.anchor = extra.anchor;
   spots.push(s); saveSpots(); askPersist(); paintMarkers();
   openSpot(s.id, { focusName: true });
   return s;
@@ -547,7 +566,7 @@ async function addHere(type) {
   try {
     const f = await getFix(); startWatch(); fix = f;
     const sh = curSheet(), p = toPx(tf, sh, f.lat, f.lng);
-    const extra = type === 'parking' ? { type: 'parking', name: 'Car' } : {};
+    const extra = { anchor: 'gps', ...(type === 'parking' ? { type: 'parking', name: 'Car' } : {}) };
     addSpotAtPx(p.u, p.v, extra);
     drawDot();
     toast(f.acc > 30 ? `Pin dropped. GPS is accurate to about ${Math.round(f.acc * 3.28)} ft.` : 'Pin dropped at your location.');
@@ -714,7 +733,7 @@ async function importFile(file) {
       }
       saveCustom(); paintHome();
     }
-    saveSpots(); paintMarkers();
+    saveSpots(); tieAllSpots(); paintMarkers();
     toast(`Imported ${added} new and ${updated} updated spots${charts ? ', ' + charts + ' GPS setups' : ''}.`, 4000);
   } catch (e) { toast(e instanceof SyntaxError ? 'That file is not a Lakebook backup.' : (e.message || 'Could not read that file.'), 4500); }
 }
@@ -796,6 +815,7 @@ async function start() {
   let changed = false;
   for (const s of spots) if (s.lakeId === undefined) { s.lakeId = nearestLakeId(s); changed = true; }
   if (changed) saveSpots();
+  tieAllSpots();
   paintHome();
   try {
     const ios = /iPhone|iPad|iPod/.test(navigator.userAgent), standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
